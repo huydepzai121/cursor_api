@@ -173,6 +173,8 @@ Environment handling is centralized in one module. Aliases, defaults, path resol
 | `CURSOR_BRIDGE_CHAT_ONLY_WORKSPACE` | `true` | When `true` (default), the CLI runs in an empty temp dir so it **cannot read or write your project**; pure chat only. Set to `false` to pass the real workspace (e.g. for `X-Cursor-Workspace`). |
 | `CURSOR_BRIDGE_VERBOSE` | `false` | When `true`, print full request messages and response content to stdout for every completion (both stream and sync). |
 | `CURSOR_BRIDGE_MAX_MODE` | `false` | When `true`, enable Cursor **Max Mode** for all requests (larger context window, higher tool-call limits). The proxy writes `maxMode: true` to `cli-config.json` before each run. Works when using `CURSOR_AGENT_NODE`/`CURSOR_AGENT_SCRIPT` or the default Windows `.cmd` layout (node.exe + index.js next to agent.cmd). |
+| `CURSOR_BRIDGE_FREE_MODE` | `false` | When `true`, force **all** models to `auto`. Use this with Cursor **free plans** that only allow the Auto model. Named model requests are silently remapped to `auto`. |
+| `CURSOR_BRIDGE_ACCOUNTS` | `./accounts.json` | Path to multi-account config file. If the file doesn't exist, single-account mode is used. See [Multi-Account Mode](#multi-account-mode). |
 | `CURSOR_AGENT_BIN` | `agent` | Path to Cursor CLI binary. Alias precedence: `CURSOR_AGENT_BIN`, then `CURSOR_CLI_BIN`, then `CURSOR_CLI_PATH`. |
 | `CURSOR_AGENT_NODE` | — | **(Windows)** Path to Node.js executable. When set together with `CURSOR_AGENT_SCRIPT`, spawns Node directly instead of going through cmd.exe, bypassing the ~8191 character command line limit. |
 | `CURSOR_AGENT_SCRIPT` | — | **(Windows)** Path to the agent script (e.g. `agent.cmd` or the underlying `.js`). Use with `CURSOR_AGENT_NODE` to bypass cmd.exe for long prompts. |
@@ -193,14 +195,130 @@ set CURSOR_AGENT_SCRIPT=C:\path\to\Cursor\resources\agent\agent.cmd
 # or wherever your agent script lives
 ```
 
-CLI flags:
+CLI commands and flags:
 
-| Flag | Description |
+| Command / Flag | Description |
 |------|-------------|
+| `auth login [--id <id>]` | Authenticate a Cursor account via OAuth (default ID: `default`) |
 | `--tailscale` | Bind to `0.0.0.0` for access from tailnet/LAN (unless `CURSOR_BRIDGE_HOST` is already set) |
 | `-h`, `--help` | Show CLI usage |
 
 Optional per-request override: send header `X-Cursor-Workspace: <path>` to use a different workspace for that request.
+
+## OAuth Login (gRPC-Direct Mode)
+
+Authenticate via Cursor's OAuth flow to enable **gRPC-direct mode** — faster responses and tool calling support (MCP protocol). This bypasses the Cursor CLI for requests, connecting directly to Cursor's gRPC API.
+
+### Quick Start
+
+```bash
+# Login with default account
+npx cursor-api-proxy auth login
+
+# Login with a named account
+npx cursor-api-proxy auth login --id myaccount
+```
+
+This opens your browser for Cursor login, then saves OAuth tokens to `accounts.json`. Accounts with OAuth tokens automatically use gRPC-direct mode; accounts with only `apiKey` continue using CLI mode.
+
+### Dual-Mode Routing
+
+| Account Config | Mode | Tool Calling | Speed |
+|---------------|------|-------------|-------|
+| `oauth` (with or without `apiKey`) | gRPC-direct | Yes (MCP) | Fast |
+| `apiKey` only | CLI spawn | No | Slower |
+
+Token refresh is automatic — when OAuth tokens expire, they are refreshed and persisted back to `accounts.json`.
+
+## Multi-Account Mode
+
+Pool multiple Cursor accounts behind the proxy for higher throughput or team use. Without config, the proxy runs in single-account mode (unchanged behavior).
+
+### Setup
+
+1. Copy the example and fill in your API keys:
+
+```bash
+cp accounts.example.json accounts.json
+```
+
+2. Edit `accounts.json`:
+
+```json
+{
+  "accounts": [
+    {
+      "id": "main",
+      "apiKey": "your-cursor-api-key",
+      "maxConcurrent": 1,
+      "enabled": true
+    },
+    {
+      "id": "oauth-account",
+      "oauth": {
+        "accessToken": "...",
+        "refreshToken": "...",
+        "expires": 1234567890000
+      },
+      "maxConcurrent": 1,
+      "enabled": true
+    },
+    {
+      "id": "secondary",
+      "apiKey": "another-cursor-api-key",
+      "maxConcurrent": 2,
+      "enabled": true
+    }
+  ],
+  "routing": {
+    "keyMap": {
+      "sk-client-team-a": "main",
+      "sk-client-team-b": "secondary"
+    }
+  }
+}
+```
+
+**Fields:**
+
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `id` | yes | — | Unique account identifier |
+| `apiKey` | conditional | — | Cursor API key for CLI mode. Required if no `oauth`. |
+| `oauth` | conditional | — | OAuth tokens for gRPC-direct mode. Required if no `apiKey`. Use `auth login` to populate. |
+| `maxConcurrent` | no | `1` | Max concurrent requests for this account |
+| `enabled` | no | `true` | Set `false` to temporarily disable |
+
+### Account Routing
+
+Requests are routed to accounts in this priority order:
+
+1. **`X-Cursor-Account` header** — explicitly pick an account:
+   ```bash
+   curl -H "X-Cursor-Account: main" ...
+   ```
+
+2. **API key mapping** — map client API keys to accounts via `routing.keyMap`. The client sends `Authorization: Bearer sk-client-team-a`, and the proxy routes to the mapped account.
+
+3. **Auto selection** — least-busy account with available capacity. Round-robin among ties.
+
+### Queue Behavior
+
+When all slots for an account are busy, requests queue (FIFO). The queue shares the `CURSOR_BRIDGE_TIMEOUT_MS` timeout — if a request can't be dispatched within the timeout, it returns HTTP 504.
+
+### Error Responses
+
+| Code | Meaning |
+|------|---------|
+| 404 | Account not found or disabled |
+| 503 | No accounts available |
+| 504 | Queue timeout — all accounts busy |
+
+### Notes
+
+- **`CURSOR_BRIDGE_API_KEY` and `routing.keyMap`**: When `CURSOR_BRIDGE_API_KEY` is set, the `Authorization` header must match that key. This means `routing.keyMap` (which reads the Bearer token) cannot distinguish between clients. Use `X-Cursor-Account` header for account routing when `CURSOR_BRIDGE_API_KEY` is active.
+- **Config path**: Set `CURSOR_BRIDGE_ACCOUNTS` to use a custom path (default: `./accounts.json`). If the file doesn't exist, single-account mode is used.
+- **Validation**: Account IDs must be unique. `routing.keyMap` values must reference existing account IDs. Invalid configs cause startup failure.
 
 ## Streaming
 

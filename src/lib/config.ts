@@ -26,6 +26,10 @@ export type BridgeConfig = {
   verbose: boolean;
   /** When true, enable Cursor Max Mode (larger context, more tool calls) via cli-config.json preflight. */
   maxMode: boolean;
+  /** When true, force all models to "auto" (for Cursor free plans that only allow Auto). */
+  freeMode: boolean;
+  /** Path to accounts.json config file for multi-account mode. */
+  accountsConfigPath: string;
 };
 
 export function loadBridgeConfig(opts: EnvOptions = {}): BridgeConfig {
@@ -49,5 +53,7 @@ export function loadBridgeConfig(opts: EnvOptions = {}): BridgeConfig {
     chatOnlyWorkspace: env.chatOnlyWorkspace,
     verbose: env.verbose,
     maxMode: env.maxMode,
+    freeMode: env.freeMode,
+    accountsConfigPath: env.accountsConfigPath,
   };
 }

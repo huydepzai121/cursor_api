@@ -1,12 +1,17 @@
 import * as fs from "node:fs";
 import * as http from "node:http";
 
+import { AccountPool, AccountPoolError } from "./account-pool.js";
+import { poolErrorToStatus, resolveAccount } from "./account-routing.js";
+import type { AccountsFileConfig } from "./accounts-config.js";
+import { loadAccountsConfig } from "./accounts-config.js";
 import type { BridgeConfig } from "./config.js";
 import type { ModelCache } from "./handlers/models.js";
 import { handleHealth } from "./handlers/health.js";
 import { handleModels } from "./handlers/models.js";
 import { handleChatCompletions } from "./handlers/chat-completions.js";
 import { handleAnthropicMessages } from "./handlers/anthropic-messages.js";
+import type { AccountConfig } from "./accounts-config.js";
 import { extractBearerToken, json, readBody } from "./http.js";
 import { appendSessionLine, logIncoming } from "./request-log.js";
 
@@ -19,6 +24,29 @@ export function createRequestListener(opts: BridgeServerOptions) {
   const { config } = opts;
   const modelCacheRef: { current?: ModelCache } = { current: undefined };
   const lastRequestedModelRef: { current?: string } = {};
+
+  // Load multi-account config (undefined = single-account mode)
+  let accountsConfig: AccountsFileConfig | undefined;
+  let pool: AccountPool | undefined;
+
+  try {
+    accountsConfig = loadAccountsConfig(config.accountsConfigPath);
+  } catch (err) {
+    // Validation errors are fatal at startup
+    throw err;
+  }
+
+  if (accountsConfig) {
+    pool = new AccountPool(accountsConfig.accounts);
+    const enabledCount = accountsConfig.accounts.filter((a) => a.enabled).length;
+    console.log(
+      `- multi-account: ${accountsConfig.accounts.length} accounts loaded (${enabledCount} enabled)`,
+    );
+    if (accountsConfig.routing?.keyMap) {
+      const mapCount = Object.keys(accountsConfig.routing.keyMap).length;
+      console.log(`- routing: ${mapCount} API key mapping(s) configured`);
+    }
+  }
 
   return async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const protocol =
@@ -63,32 +91,67 @@ export function createRequestListener(opts: BridgeServerOptions) {
         return;
       }
 
-      if (req.method === "POST" && pathname === "/v1/chat/completions") {
-        const raw = await readBody(req);
-        await handleChatCompletions(
-          req,
-          res,
-          { config, lastRequestedModelRef },
-          raw,
-          method,
-          pathname,
-          remoteAddress,
-        );
-        return;
+      // For completion endpoints, resolve account if in multi-account mode
+      const isCompletion =
+        (req.method === "POST" && pathname === "/v1/chat/completions") ||
+        (req.method === "POST" && pathname === "/v1/messages");
+
+      let apiKey: string | undefined;
+      let account: AccountConfig | undefined;
+      let releaseAccount: (() => void) | undefined;
+
+      if (isCompletion && pool) {
+        try {
+          const acquired = await resolveAccount(
+            req,
+            pool,
+            accountsConfig?.routing,
+            config.timeoutMs,
+          );
+          account = acquired.account;
+          apiKey = acquired.account.apiKey;
+          releaseAccount = acquired.release;
+        } catch (err) {
+          if (err instanceof AccountPoolError) {
+            json(res, poolErrorToStatus(err), {
+              error: { message: err.message, code: err.code },
+            });
+            return;
+          }
+          throw err;
+        }
       }
 
-      if (req.method === "POST" && pathname === "/v1/messages") {
-        const raw = await readBody(req);
-        await handleAnthropicMessages(
-          req,
-          res,
-          { config, lastRequestedModelRef },
-          raw,
-          method,
-          pathname,
-          remoteAddress,
-        );
-        return;
+      try {
+        if (req.method === "POST" && pathname === "/v1/chat/completions") {
+          const raw = await readBody(req);
+          await handleChatCompletions(
+            req,
+            res,
+            { config, lastRequestedModelRef, apiKey, account },
+            raw,
+            method,
+            pathname,
+            remoteAddress,
+          );
+          return;
+        }
+
+        if (req.method === "POST" && pathname === "/v1/messages") {
+          const raw = await readBody(req);
+          await handleAnthropicMessages(
+            req,
+            res,
+            { config, lastRequestedModelRef, apiKey },
+            raw,
+            method,
+            pathname,
+            remoteAddress,
+          );
+          return;
+        }
+      } finally {
+        if (releaseAccount) releaseAccount();
       }
 
       json(res, 404, { error: { message: "Not found", code: "not_found" } });

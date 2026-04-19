@@ -22,6 +22,8 @@ import { resolveWorkspace } from "../workspace.js";
 export type AnthropicMessagesCtx = {
   config: BridgeConfig;
   lastRequestedModelRef: { current?: string };
+  /** API key for the resolved account (multi-account mode). */
+  apiKey?: string;
 };
 
 export async function handleAnthropicMessages(
@@ -141,34 +143,34 @@ export async function handleAnthropicMessages(
         writeEvent({ type: "message_stop" });
       },
     );
-    runAgentStream(
-      config,
-      workspaceDir,
-      cmdArgs,
-      parseLine,
-      tempDir,
-    )
-      .then(({ code, stderr: stderrOut }) => {
-        if (code !== 0) {
-          logAgentError(
-            config.sessionsLogPath,
-            method,
-            pathname,
-            remoteAddress,
-            code,
-            stderrOut,
-          );
-        }
-        res.end();
-      })
-      .catch((err) => {
-        console.error(`[${new Date().toISOString()}] Agent stream error:`, err);
-        res.end();
-      });
+    try {
+      const { code, stderr: stderrOut } = await runAgentStream(
+        config,
+        workspaceDir,
+        cmdArgs,
+        parseLine,
+        tempDir,
+        ctx.apiKey,
+      );
+      if (code !== 0) {
+        logAgentError(
+          config.sessionsLogPath,
+          method,
+          pathname,
+          remoteAddress,
+          code,
+          stderrOut,
+        );
+      }
+    } catch (err) {
+      console.error(`[${new Date().toISOString()}] Agent stream error:`, err);
+    } finally {
+      res.end();
+    }
     return;
   }
 
-  const out = await runAgentSync(config, workspaceDir, cmdArgs, tempDir);
+  const out = await runAgentSync(config, workspaceDir, cmdArgs, tempDir, ctx.apiKey);
 
   if (out.code !== 0) {
     const errMsg = logAgentError(

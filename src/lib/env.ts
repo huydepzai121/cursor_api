@@ -31,6 +31,10 @@ export type LoadedEnv = {
   verbose: boolean;
   /** When true, set maxMode in cli-config.json before each run (larger context, more tools). */
   maxMode: boolean;
+  /** When true, force all models to "auto" (for Cursor free plans that only allow Auto). */
+  freeMode: boolean;
+  /** Path to accounts.json config file for multi-account mode. */
+  accountsConfigPath: string;
 };
 
 export type AgentCommand = {
@@ -137,6 +141,10 @@ export function loadEnvConfig(opts: EnvOptions = {}): LoadedEnv {
     chatOnlyWorkspace: envBool(env, ["CURSOR_BRIDGE_CHAT_ONLY_WORKSPACE"], true),
     verbose: envBool(env, ["CURSOR_BRIDGE_VERBOSE"], false),
     maxMode: envBool(env, ["CURSOR_BRIDGE_MAX_MODE"], false),
+    freeMode: envBool(env, ["CURSOR_BRIDGE_FREE_MODE"], false),
+    accountsConfigPath:
+      resolveAbsolutePath(envString(env, ["CURSOR_BRIDGE_ACCOUNTS"]), cwd) ??
+      path.join(cwd, "accounts.json"),
   };
 }
 

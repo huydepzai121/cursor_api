@@ -2,6 +2,7 @@ export type OpenAiChatCompletionRequest = {
   model?: string;
   messages: any[];
   stream?: boolean;
+  tools?: { type: "function"; function: { name: string; description?: string; parameters?: Record<string, unknown> } }[];
 };
 
 export function normalizeModelId(raw: string | undefined): string | undefined {

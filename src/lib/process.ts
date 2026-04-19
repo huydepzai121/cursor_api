@@ -13,6 +13,8 @@ export type RunOptions = {
   timeoutMs?: number;
   /** Enable Cursor Max Mode (preflight writes maxMode to cli-config.json). */
   maxMode?: boolean;
+  /** When set, inject CURSOR_API_KEY into the child process env (multi-account mode). */
+  apiKey?: string;
 };
 
 export type RunStreamingOptions = RunOptions & {
@@ -22,7 +24,7 @@ export type RunStreamingOptions = RunOptions & {
 function spawnChild(
   cmd: string,
   args: string[],
-  opts?: { cwd?: string; maxMode?: boolean },
+  opts?: { cwd?: string; maxMode?: boolean; apiKey?: string },
 ) {
   const resolved = resolveAgentCommand(cmd, args);
 
@@ -33,6 +35,9 @@ function spawnChild(
   const env = { ...resolved.env };
   if (resolved.configDir && !env.CURSOR_CONFIG_DIR) {
     env.CURSOR_CONFIG_DIR = resolved.configDir;
+  }
+  if (opts?.apiKey) {
+    env.CURSOR_API_KEY = opts.apiKey;
   }
 
   return spawn(resolved.command, resolved.args, {
@@ -49,7 +54,7 @@ export function runStreaming(
   opts: RunStreamingOptions,
 ): Promise<{ code: number; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawnChild(cmd, args, { cwd: opts.cwd, maxMode: opts.maxMode });
+    const child = spawnChild(cmd, args, { cwd: opts.cwd, maxMode: opts.maxMode, apiKey: opts.apiKey });
 
     const timeoutMs = opts.timeoutMs;
     const timeout =
@@ -98,7 +103,7 @@ export function runStreaming(
 
 export function run(cmd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const child = spawnChild(cmd, args, { cwd: opts.cwd, maxMode: opts.maxMode });
+    const child = spawnChild(cmd, args, { cwd: opts.cwd, maxMode: opts.maxMode, apiKey: opts.apiKey });
 
     const timeoutMs = opts.timeoutMs;
     const timeout =

@@ -19,6 +19,24 @@ describe("run", () => {
     expect(result.code).toBe(0);
     expect(result.stdout).toBe("ok");
   });
+
+  it("injects CURSOR_API_KEY into child env when apiKey is provided", async () => {
+    const result = await run(node, [
+      "-e",
+      "process.stdout.write(process.env.CURSOR_API_KEY || 'NOT_SET')",
+    ], { apiKey: "cur_test_key_123" });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("cur_test_key_123");
+  });
+
+  it("does not inject CURSOR_API_KEY when apiKey is not provided", async () => {
+    const result = await run(node, [
+      "-e",
+      "process.stdout.write(process.env.CURSOR_API_KEY || 'NOT_SET')",
+    ]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("NOT_SET");
+  });
 });
 
 describe("runStreaming", () => {
@@ -49,6 +67,15 @@ describe("runStreaming", () => {
     expect(lines).toHaveLength(2);
     expect(JSON.parse(lines[0]).type).toBe("assistant");
     expect(JSON.parse(lines[1]).type).toBe("result");
+  });
+
+  it("injects CURSOR_API_KEY into child env when apiKey is provided", async () => {
+    const onLine = vi.fn();
+    await runStreaming(node, [
+      "-e",
+      "process.stdout.write(process.env.CURSOR_API_KEY || 'NOT_SET')",
+    ], { onLine, apiKey: "cur_stream_key" });
+    expect(onLine).toHaveBeenCalledWith("cur_stream_key");
   });
 
   it("flushes the final buffered line even without a trailing newline", async () => {

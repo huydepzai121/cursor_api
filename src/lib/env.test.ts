@@ -68,6 +68,7 @@ describe("loadEnvConfig", () => {
         CURSOR_BRIDGE_SESSIONS_LOG: "./logs/sessions.log",
         CURSOR_BRIDGE_TLS_CERT: "./certs/dev.crt",
         CURSOR_BRIDGE_TLS_KEY: "./certs/dev.key",
+        CURSOR_BRIDGE_ACCOUNTS: "./config/accounts.json",
       },
       cwd: "/tmp/project",
     });
@@ -76,6 +77,12 @@ describe("loadEnvConfig", () => {
     expect(loaded.sessionsLogPath).toBe("/tmp/project/logs/sessions.log");
     expect(loaded.tlsCertPath).toBe("/tmp/project/certs/dev.crt");
     expect(loaded.tlsKeyPath).toBe("/tmp/project/certs/dev.key");
+    expect(loaded.accountsConfigPath).toBe("/tmp/project/config/accounts.json");
+  });
+
+  it("defaults accountsConfigPath to cwd/accounts.json when env is unset", () => {
+    const loaded = loadEnvConfig({ env: {}, cwd: "/tmp/project" });
+    expect(loaded.accountsConfigPath).toBe("/tmp/project/accounts.json");
   });
 
   it("uses HOME before USERPROFILE for default sessions log path", () => {

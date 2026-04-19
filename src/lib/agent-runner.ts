@@ -14,11 +14,13 @@ export function runAgentSync(
   workspaceDir: string,
   cmdArgs: string[],
   tempDir?: string,
+  apiKey?: string,
 ): Promise<AgentRunResult> {
   return run(config.agentBin, cmdArgs, {
     cwd: workspaceDir,
     timeoutMs: config.timeoutMs,
     maxMode: config.maxMode,
+    apiKey,
   }).then((out) => {
     if (tempDir) {
       try {
@@ -39,12 +41,14 @@ export function runAgentStream(
   cmdArgs: string[],
   onLine: StreamLineHandler,
   tempDir?: string,
+  apiKey?: string,
 ): Promise<{ code: number; stderr: string }> {
   return runStreaming(config.agentBin, cmdArgs, {
     cwd: workspaceDir,
     timeoutMs: config.timeoutMs,
     maxMode: config.maxMode,
     onLine,
+    apiKey,
   }).then((result) => {
     if (tempDir) {
       try {

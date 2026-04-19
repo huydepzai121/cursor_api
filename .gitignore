@@ -8,3 +8,6 @@ dist/
 *.ts.net.key
 # Session/request log (optional; path configurable via CURSOR_BRIDGE_SESSIONS_LOG)
 sessions.log
+# Multi-account config (contains API keys)
+accounts.json
+accounts.json.bak

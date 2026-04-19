@@ -2,9 +2,12 @@ import { randomUUID } from "node:crypto";
 import * as http from "node:http";
 
 import type { BridgeConfig } from "../config.js";
+import type { AccountConfig } from "../accounts-config.js";
 import { buildAgentCmdArgs } from "../agent-cmd-args.js";
 import { runAgentStream, runAgentSync } from "../agent-runner.js";
 import { createStreamParser } from "../cli-stream-parser.js";
+import { handleGrpcChatCompletion } from "../cursor-grpc.js";
+import { getAccessToken } from "../auth-store.js";
 import { json, writeSseHeaders } from "../http.js";
 import { resolveToCursorModel } from "../model-map.js";
 import {
@@ -24,6 +27,10 @@ import { resolveWorkspace } from "../workspace.js";
 export type ChatCompletionsCtx = {
   config: BridgeConfig;
   lastRequestedModelRef: { current?: string };
+  /** API key for the resolved account (multi-account mode). */
+  apiKey?: string;
+  /** Full account object for dual-mode routing. */
+  account?: AccountConfig;
 };
 
 export async function handleChatCompletions(
@@ -35,11 +42,39 @@ export async function handleChatCompletions(
   pathname: string,
   remoteAddress: string,
 ): Promise<void> {
-  const { config, lastRequestedModelRef } = ctx;
+  const { config, lastRequestedModelRef, account } = ctx;
   const body = JSON.parse(rawBody || "{}") as OpenAiChatCompletionRequest;
   const requested = normalizeModelId(body.model);
   const model = resolveModel(requested, lastRequestedModelRef, config);
   const cursorModel = resolveToCursorModel(model) ?? model;
+
+  // --- gRPC-direct mode: account has OAuth tokens ---
+  if (account?.oauth) {
+    try {
+      const accessToken = await getAccessToken(
+        account.id,
+        account.oauth,
+        config.accountsConfigPath,
+      );
+      await handleGrpcChatCompletion(
+        res,
+        { ...body, model: body.model ?? cursorModel },
+        accessToken,
+        cursorModel,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[${new Date().toISOString()}] gRPC error:`, msg);
+      if (!res.headersSent) {
+        json(res, 500, {
+          error: { message: `gRPC proxy error: ${msg}`, code: "grpc_error" },
+        });
+      }
+    }
+    return;
+  }
+
+  // --- CLI spawn mode (legacy) ---
   const prompt = buildPromptFromMessages(body.messages ?? []);
 
   const trafficMessages: TrafficMessage[] = (body.messages ?? []).map(
@@ -115,34 +150,34 @@ export async function handleChatCompletions(
         res.write("data: [DONE]\n\n");
       },
     );
-    runAgentStream(
-      config,
-      workspaceDir,
-      cmdArgs,
-      parseLine,
-      tempDir,
-    )
-      .then(({ code, stderr: stderrOut }) => {
-        if (code !== 0) {
-          logAgentError(
-            config.sessionsLogPath,
-            method,
-            pathname,
-            remoteAddress,
-            code,
-            stderrOut,
-          );
-        }
-        res.end();
-      })
-      .catch((err) => {
-        console.error(`[${new Date().toISOString()}] Agent stream error:`, err);
-        res.end();
-      });
+    try {
+      const { code, stderr: stderrOut } = await runAgentStream(
+        config,
+        workspaceDir,
+        cmdArgs,
+        parseLine,
+        tempDir,
+        ctx.apiKey,
+      );
+      if (code !== 0) {
+        logAgentError(
+          config.sessionsLogPath,
+          method,
+          pathname,
+          remoteAddress,
+          code,
+          stderrOut,
+        );
+      }
+    } catch (err) {
+      console.error(`[${new Date().toISOString()}] Agent stream error:`, err);
+    } finally {
+      res.end();
+    }
     return;
   }
 
-  const out = await runAgentSync(config, workspaceDir, cmdArgs, tempDir);
+  const out = await runAgentSync(config, workspaceDir, cmdArgs, tempDir, ctx.apiKey);
 
   if (out.code !== 0) {
     const errMsg = logAgentError(

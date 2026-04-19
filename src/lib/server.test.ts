@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import * as fs from "node:fs";
 import * as http from "node:http";
+import * as os from "node:os";
+import * as path from "node:path";
 import { startBridgeServer } from "./server.js";
 import type { BridgeConfig } from "./config.js";
 
@@ -57,6 +60,8 @@ function createTestConfig(overrides: Partial<BridgeConfig> = {}): BridgeConfig {
     chatOnlyWorkspace: true,
     verbose: false,
     maxMode: false,
+    freeMode: false,
+    accountsConfigPath: "/tmp/nonexistent-accounts.json",
     ...overrides,
   };
 }
@@ -205,5 +210,146 @@ describe("startBridgeServer", () => {
     const data = JSON.parse(body);
     expect(data.object).toBe("chat.completion");
     expect(data.choices[0].message.content).toBe("Hello from agent");
+  });
+
+  describe("multi-account mode", () => {
+    let tmpAccountsDir: string;
+    let tmpAccountsPath: string;
+
+    beforeEach(() => {
+      tmpAccountsDir = fs.mkdtempSync(path.join(os.tmpdir(), "proxy-test-"));
+      tmpAccountsPath = path.join(tmpAccountsDir, "accounts.json");
+    });
+
+    afterEach(() => {
+      try {
+        fs.rmSync(tmpAccountsDir, { recursive: true, force: true });
+      } catch { /* ignore */ }
+    });
+
+    it("passes account apiKey to agent in multi-account mode", async () => {
+      const { run } = await import("./process.js");
+      fs.writeFileSync(tmpAccountsPath, JSON.stringify({
+        accounts: [
+          { id: "acct1", apiKey: "key_acct1", maxConcurrent: 1, enabled: true },
+        ],
+      }));
+
+      server = startBridgeServer({
+        version: "0.1.0",
+        config: createTestConfig({ accountsConfigPath: tmpAccountsPath }),
+      });
+      await new Promise<void>((resolve) =>
+        server.on("listening", () => resolve()),
+      );
+
+      const { status } = await fetchServer(server, "/v1/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({
+          model: "claude-3-opus",
+          messages: [{ role: "user", content: "Hi" }],
+        }),
+      });
+      expect(status).toBe(200);
+      // Verify the mocked run was called with apiKey
+      expect(run).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(Array),
+        expect.objectContaining({ apiKey: "key_acct1" }),
+      );
+    });
+
+    it("routes to correct account via X-Cursor-Account header", async () => {
+      const { run } = await import("./process.js");
+      fs.writeFileSync(tmpAccountsPath, JSON.stringify({
+        accounts: [
+          { id: "acct1", apiKey: "key_acct1", maxConcurrent: 1, enabled: true },
+          { id: "acct2", apiKey: "key_acct2", maxConcurrent: 1, enabled: true },
+        ],
+      }));
+
+      server = startBridgeServer({
+        version: "0.1.0",
+        config: createTestConfig({ accountsConfigPath: tmpAccountsPath }),
+      });
+      await new Promise<void>((resolve) =>
+        server.on("listening", () => resolve()),
+      );
+
+      const { status } = await fetchServer(server, "/v1/chat/completions", {
+        method: "POST",
+        headers: { "x-cursor-account": "acct2" },
+        body: JSON.stringify({
+          model: "claude-3-opus",
+          messages: [{ role: "user", content: "Hi" }],
+        }),
+      });
+      expect(status).toBe(200);
+      expect(run).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(Array),
+        expect.objectContaining({ apiKey: "key_acct2" }),
+      );
+    });
+
+    it("passes account apiKey to agent for POST /v1/messages", async () => {
+      const { run } = await import("./process.js");
+      fs.writeFileSync(tmpAccountsPath, JSON.stringify({
+        accounts: [
+          { id: "acct1", apiKey: "key_acct1", maxConcurrent: 1, enabled: true },
+        ],
+      }));
+
+      server = startBridgeServer({
+        version: "0.1.0",
+        config: createTestConfig({ accountsConfigPath: tmpAccountsPath }),
+      });
+      await new Promise<void>((resolve) =>
+        server.on("listening", () => resolve()),
+      );
+
+      const { status } = await fetchServer(server, "/v1/messages", {
+        method: "POST",
+        body: JSON.stringify({
+          model: "claude-3-opus",
+          max_tokens: 1024,
+          messages: [{ role: "user", content: "Hi" }],
+        }),
+      });
+      expect(status).toBe(200);
+      expect(run).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(Array),
+        expect.objectContaining({ apiKey: "key_acct1" }),
+      );
+    });
+
+    it("returns 404 when X-Cursor-Account references nonexistent account", async () => {
+      fs.writeFileSync(tmpAccountsPath, JSON.stringify({
+        accounts: [
+          { id: "acct1", apiKey: "key_acct1", maxConcurrent: 1, enabled: true },
+        ],
+      }));
+
+      server = startBridgeServer({
+        version: "0.1.0",
+        config: createTestConfig({ accountsConfigPath: tmpAccountsPath }),
+      });
+      await new Promise<void>((resolve) =>
+        server.on("listening", () => resolve()),
+      );
+
+      const { status, body } = await fetchServer(server, "/v1/chat/completions", {
+        method: "POST",
+        headers: { "x-cursor-account": "nonexistent" },
+        body: JSON.stringify({
+          model: "claude-3-opus",
+          messages: [{ role: "user", content: "Hi" }],
+        }),
+      });
+      expect(status).toBe(404);
+      const data = JSON.parse(body);
+      expect(data.error.code).toBe("account_not_found");
+    });
   });
 });

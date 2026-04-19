@@ -1,0 +1,37 @@
+{
+  "accounts": [
+    {
+      "id": "main",
+      "apiKey": "your-cursor-api-key-here",
+      "maxConcurrent": 1,
+      "enabled": true
+    },
+    {
+      "id": "oauth-account",
+      "oauth": {
+        "accessToken": "obtained-via-cursor-api-proxy-auth-login",
+        "refreshToken": "obtained-via-cursor-api-proxy-auth-login",
+        "expires": 1700000000000
+      },
+      "maxConcurrent": 2,
+      "enabled": true
+    },
+    {
+      "id": "both-modes",
+      "apiKey": "fallback-api-key",
+      "oauth": {
+        "accessToken": "preferred-over-apikey",
+        "refreshToken": "refresh-token-here",
+        "expires": 1700000000000
+      },
+      "maxConcurrent": 1,
+      "enabled": true
+    }
+  ],
+  "routing": {
+    "keyMap": {
+      "sk-client-team-a": "main",
+      "sk-client-team-b": "oauth-account"
+    }
+  }
+}

@@ -3,6 +3,7 @@ import * as http from "node:http";
 import * as https from "node:https";
 
 import type { BridgeConfig } from "./config.js";
+import { cleanupBridges } from "./cursor-grpc.js";
 import { createRequestListener } from "./request-listener.js";
 
 export type BridgeServerOptions = {
@@ -26,6 +27,11 @@ export function startBridgeServer(
   } else {
     server = http.createServer(requestListener);
   }
+
+  // Clean up gRPC bridges on server close
+  server.on("close", () => {
+    cleanupBridges();
+  });
 
   server.listen(config.port, config.host, () => {
     const scheme = useTls ? "https" : "http";
